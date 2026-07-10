@@ -18,11 +18,10 @@ export const VALID_MODELS = [
   "anthropic/claude-opus-4-7",
   "anthropic/claude-opus-4-8",
   "anthropic/claude-fable-5",
+  "openai/gpt-5.2",
   "openai/gpt-5.4",
   "openai/gpt-5.5",
-  "openai/gpt-5.6-sol",
-  "openai/gpt-5.6-terra",
-  "openai/gpt-5.6-luna",
+  "openai/gpt-5.2-codex",
   "openai/gpt-5.3-codex",
   "openai/gpt-5.3-codex-spark",
   "opencode/kimi-k2.5",
@@ -31,6 +30,12 @@ export const VALID_MODELS = [
   "opencode/qwen3.7-max",
   "opencode/glm-5",
   "opencode/glm-5.1",
+  "amazon-bedrock/anthropic.claude-sonnet-4-5-20250929-v1:0",
+  "amazon-bedrock/anthropic.claude-sonnet-4-6",
+  "amazon-bedrock/anthropic.claude-opus-4-5-20251101-v1:0",
+  "amazon-bedrock/anthropic.claude-opus-4-6-v1",
+  "amazon-bedrock/amazon.nova-pro-v1:0",
+  "amazon-bedrock/openai.gpt-oss-120b-1:0",
   "zai-coding-plan/glm-5.2",
   "deepseek/deepseek-v4-flash",
   "deepseek/deepseek-v4-pro",
@@ -79,20 +84,10 @@ export const MODEL_REASONING_CONFIG: Partial<Record<ValidModel, ModelReasoningCo
     efforts: ["low", "medium", "high", "xhigh", "max"],
     default: "high",
   },
+  "openai/gpt-5.2": { efforts: ["none", "low", "medium", "high", "xhigh"], default: undefined },
   "openai/gpt-5.4": { efforts: ["none", "low", "medium", "high", "xhigh"], default: undefined },
   "openai/gpt-5.5": { efforts: ["none", "low", "medium", "high", "xhigh"], default: undefined },
-  "openai/gpt-5.6-sol": {
-    efforts: ["none", "low", "medium", "high", "xhigh"],
-    default: undefined,
-  },
-  "openai/gpt-5.6-terra": {
-    efforts: ["none", "low", "medium", "high", "xhigh"],
-    default: undefined,
-  },
-  "openai/gpt-5.6-luna": {
-    efforts: ["none", "low", "medium", "high", "xhigh"],
-    default: undefined,
-  },
+  "openai/gpt-5.2-codex": { efforts: ["low", "medium", "high", "xhigh"], default: "high" },
   "openai/gpt-5.3-codex": { efforts: ["low", "medium", "high", "xhigh"], default: "high" },
   "openai/gpt-5.3-codex-spark": { efforts: ["low", "medium", "high", "xhigh"], default: "high" },
 };
@@ -160,23 +155,10 @@ export const MODEL_OPTIONS: ModelCategory[] = [
   {
     category: "OpenAI",
     models: [
+      { id: "openai/gpt-5.2", name: "GPT 5.2", description: "400K context, fast" },
       { id: "openai/gpt-5.4", name: "GPT 5.4", description: "Flagship model" },
       { id: "openai/gpt-5.5", name: "GPT 5.5", description: "Latest flagship model" },
-      {
-        id: "openai/gpt-5.6-sol",
-        name: "GPT 5.6 Sol",
-        description: "Frontier model for complex professional work",
-      },
-      {
-        id: "openai/gpt-5.6-terra",
-        name: "GPT 5.6 Terra",
-        description: "Balanced, cost-efficient everyday work",
-      },
-      {
-        id: "openai/gpt-5.6-luna",
-        name: "GPT 5.6 Luna",
-        description: "Fast, cost-efficient high-volume workloads",
-      },
+      { id: "openai/gpt-5.2-codex", name: "GPT 5.2 Codex", description: "Optimized for code" },
       { id: "openai/gpt-5.3-codex", name: "GPT 5.3 Codex", description: "Latest codex" },
       {
         id: "openai/gpt-5.3-codex-spark",
@@ -194,6 +176,41 @@ export const MODEL_OPTIONS: ModelCategory[] = [
       { id: "opencode/qwen3.7-max", name: "Qwen3.7 Max", description: "Alibaba Cloud" },
       { id: "opencode/glm-5", name: "GLM 5", description: "Z.ai 744B MoE" },
       { id: "opencode/glm-5.1", name: "GLM 5.1", description: "Z.ai" },
+    ],
+  },
+  {
+    category: "Amazon Bedrock",
+    models: [
+      {
+        id: "amazon-bedrock/anthropic.claude-sonnet-4-5-20250929-v1:0",
+        name: "Claude Sonnet 4.5",
+        description: "via Amazon Bedrock",
+      },
+      {
+        id: "amazon-bedrock/anthropic.claude-sonnet-4-6",
+        name: "Claude Sonnet 4.6",
+        description: "via Amazon Bedrock",
+      },
+      {
+        id: "amazon-bedrock/anthropic.claude-opus-4-5-20251101-v1:0",
+        name: "Claude Opus 4.5",
+        description: "via Amazon Bedrock",
+      },
+      {
+        id: "amazon-bedrock/anthropic.claude-opus-4-6-v1",
+        name: "Claude Opus 4.6",
+        description: "via Amazon Bedrock",
+      },
+      {
+        id: "amazon-bedrock/amazon.nova-pro-v1:0",
+        name: "Nova Pro",
+        description: "Amazon Bedrock",
+      },
+      {
+        id: "amazon-bedrock/openai.gpt-oss-120b-1:0",
+        name: "GPT OSS 120B",
+        description: "via Amazon Bedrock",
+      },
     ],
   },
   {
@@ -222,11 +239,10 @@ export const DEFAULT_ENABLED_MODELS: ValidModel[] = [
   "anthropic/claude-opus-4-7",
   "anthropic/claude-opus-4-8",
   "anthropic/claude-fable-5",
+  "openai/gpt-5.2",
   "openai/gpt-5.4",
   "openai/gpt-5.5",
-  "openai/gpt-5.6-sol",
-  "openai/gpt-5.6-terra",
-  "openai/gpt-5.6-luna",
+  "openai/gpt-5.2-codex",
   "openai/gpt-5.3-codex",
   "openai/gpt-5.3-codex-spark",
 ];
@@ -296,7 +312,7 @@ export function isValidReasoningEffort(model: string, effort: string): boolean {
  * @example
  * extractProviderAndModel("anthropic/claude-haiku-4-5") // { provider: "anthropic", model: "claude-haiku-4-5" }
  * extractProviderAndModel("claude-haiku-4-5") // { provider: "anthropic", model: "claude-haiku-4-5" }
- * extractProviderAndModel("openai/gpt-5.3-codex") // { provider: "openai", model: "gpt-5.3-codex" }
+ * extractProviderAndModel("openai/gpt-5.2-codex") // { provider: "openai", model: "gpt-5.2-codex" }
  */
 export function extractProviderAndModel(modelId: string): { provider: string; model: string } {
   const normalized = normalizeModelId(modelId);

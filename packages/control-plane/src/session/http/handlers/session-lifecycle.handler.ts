@@ -280,6 +280,7 @@ export function createSessionLifecycleHandler(
               status: sandbox.status,
               gitSyncStatus: sandbox.git_sync_status,
               lastHeartbeat: sandbox.last_heartbeat,
+              lastSpawnError: sandbox.last_spawn_error,
             }
           : null,
       });

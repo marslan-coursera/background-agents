@@ -163,9 +163,21 @@ class TestBuildPromptRequestBody:
         """Should build request with text content."""
         body = bridge._build_prompt_request_body("Hello", None)
 
-        assert body["parts"] == [{"type": "text", "text": "Hello"}]
+        assert body["parts"][0]["type"] == "text"
+        assert body["parts"][0]["text"].endswith("Hello")
+        assert ".openinspect/preview.json" in body["parts"][0]["text"]
         assert "model" not in body
         assert "messageID" not in body
+
+    def test_preview_reminder_can_be_disabled(
+        self, bridge: AgentBridge, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Preview reminder is configurable for tests/specialized runtimes."""
+        monkeypatch.setenv("OPENINSPECT_PREVIEW_CONFIG_REMINDER", "false")
+
+        body = bridge._build_prompt_request_body("Hello", None)
+
+        assert body["parts"] == [{"type": "text", "text": "Hello"}]
 
     def test_with_opencode_message_id(self, bridge: AgentBridge):
         """Should include messageID when provided (expects OpenCode format)."""
@@ -193,12 +205,30 @@ class TestBuildPromptRequestBody:
             "modelID": "gpt-4",
         }
 
+    def test_routes_anthropic_model_to_bedrock_when_configured(
+        self, bridge: AgentBridge, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Local Bedrock quick-start should route Anthropic UI selections to Bedrock."""
+        monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "token")
+
+        body = bridge._build_prompt_request_body(
+            "Hello",
+            "anthropic/claude-haiku-4-5",
+            reasoning_effort="max",
+        )
+
+        assert body["model"] == {
+            "providerID": "amazon-bedrock",
+            "modelID": "anthropic.claude-haiku-4-5-20251001-v1:0",
+        }
+
     def test_with_all_options(self, bridge: AgentBridge):
         """Should include all options when provided."""
         opencode_id = "msg_0123456789abcdefABCDEF"
         body = bridge._build_prompt_request_body("Hello", "anthropic/claude-3-opus", opencode_id)
 
-        assert body["parts"] == [{"type": "text", "text": "Hello"}]
+        assert body["parts"][0]["type"] == "text"
+        assert body["parts"][0]["text"].endswith("Hello")
         assert body["messageID"] == opencode_id
         assert body["model"] == {
             "providerID": "anthropic",

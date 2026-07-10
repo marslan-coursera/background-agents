@@ -4,8 +4,7 @@ import {
   type RepositoryRef,
 } from "@open-inspect/shared";
 import { encryptTokenPair, generateId } from "../auth/crypto";
-import { resolveEnvironmentTarget, resolveSessionRepositories } from "../repos/resolve";
-import { EnvironmentStore } from "../db/environments";
+import { resolveSessionRepositories } from "../repos/resolve";
 import { DEFAULT_TOKEN_LIFETIME_MS, UserScmTokenStore } from "../db/user-scm-tokens";
 import { UserStore } from "../db/user-store";
 import { createLogger } from "../logger";
@@ -27,6 +26,7 @@ import {
   error,
   json,
   parsePattern,
+  createRouteSourceControlProvider,
   resolveRepoOrError,
   type RequestContext,
   type Route,
@@ -37,6 +37,15 @@ const INVALID_SESSION_REQUEST_BODY_ERROR = "Invalid session request body";
 
 // Defense in depth on top of schema validation — matches git ref charsets.
 const BRANCH_NAME_PATTERN = /^[\w.\-/]+$/;
+
+function isLocalDevelopment(env: Env): boolean {
+  return Boolean(
+    env.WEB_APP_URL?.includes("localhost") ||
+      env.WEB_APP_URL?.includes("127.0.0.1") ||
+      env.WORKER_URL?.includes("localhost") ||
+      env.WORKER_URL?.includes("127.0.0.1")
+  );
+}
 
 async function handleCreateSession(
   request: Request,
@@ -73,26 +82,11 @@ async function handleCreateSession(
   let repoOwner: string | null = null;
   let repoName: string | null = null;
   let repositories: RepositoryRef[] | undefined;
-  let environmentId: string | null = null;
-  // Environment and ad-hoc list modes both produce a resolved member list;
-  // scalar mode stays a single lookup. The three are mutually exclusive by
-  // schema (hasExclusiveSessionTarget).
-  if (body.environmentId) {
-    // Snapshot the environment's members and resolve them like any other list
-    // (design §7.6); environment_id records provenance on the session.
-    const envInputs = await resolveEnvironmentTarget(
-      new EnvironmentStore(env.DB),
-      body.environmentId
-    );
-    repositories = await resolveSessionRepositories(env, envInputs, ctx, logger);
-    environmentId = body.environmentId;
-  } else if (body.repositories) {
+  if (body.repositories) {
+    // List mode (mutually exclusive with the scalar fields by schema). The
+    // primary entry is mirrored into the scalar columns so filters, settings
+    // resolution, and pre-list consumers keep working unchanged.
     repositories = await resolveSessionRepositories(env, body.repositories, ctx, logger);
-  }
-
-  if (repositories) {
-    // The primary entry is mirrored into the scalar columns so filters,
-    // settings resolution, and pre-list consumers keep working unchanged.
     const primary = repositories[0];
     repoOwner = primary.repoOwner;
     repoName = primary.repoName;
@@ -101,7 +95,26 @@ async function handleCreateSession(
   } else if (repositoryContext) {
     repoOwner = repositoryContext.repoOwner;
     repoName = repositoryContext.repoName;
-    const resolved = await resolveRepoOrError(env, repoOwner, repoName, ctx, logger);
+    let resolved: Awaited<ReturnType<typeof resolveRepoOrError>>;
+    try {
+      resolved = await resolveRepoOrError(env, repoOwner, repoName, ctx, logger);
+    } catch (e) {
+      if (!body.scmToken) {
+        throw e;
+      }
+
+      const provider = createRouteSourceControlProvider(env);
+      const repo = await provider.getRepository(
+        { authType: "oauth", token: body.scmToken },
+        { owner: repoOwner, name: repoName }
+      );
+      resolved = {
+        repoId: Number(repo.providerRepoId),
+        repoOwner: repo.owner.toLowerCase(),
+        repoName: repo.name.toLowerCase(),
+        defaultBranch: repo.defaultBranch,
+      };
+    }
 
     repoId = resolved.repoId;
     defaultBranch = resolved.defaultBranch;
@@ -191,13 +204,11 @@ async function handleCreateSession(
 
   // Session-scoped integration settings resolve from the primary member (design
   // §6.2). In list mode that is repositories[0]; otherwise the scalar pair — the
-  // two are the same repo by the row-0-mirrors-scalars invariant. Launching
-  // from a saved environment layers its overrides on top (design §13.5).
+  // two are the same repo by the row-0-mirrors-scalars invariant.
   const scopeMembers = repositories ?? (repoOwner && repoName ? [{ repoOwner, repoName }] : []);
   const { codeServerEnabled, sandboxSettings } = await resolveSessionScopedSettings(
     env.DB,
-    scopeMembers,
-    environmentId
+    scopeMembers
   );
 
   const sessionId = generateId();
@@ -210,7 +221,6 @@ async function handleCreateSession(
     defaultBranch,
     branch: body.branch,
     repositories,
-    environmentId,
     title: body.title,
     model,
     reasoningEffort,
@@ -231,11 +241,15 @@ async function handleCreateSession(
   try {
     await initializeSession(env, input, ctx);
   } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
     logger.error("Failed to initialize session", {
-      error: e instanceof Error ? e.message : String(e),
+      error: message,
       session_id: sessionId,
       trace_id: ctx.trace_id,
     });
+    if (isLocalDevelopment(env)) {
+      return error(`Failed to create session: ${message}`, 500);
+    }
     return error("Failed to create session", 500);
   }
 

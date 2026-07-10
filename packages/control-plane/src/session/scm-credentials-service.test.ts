@@ -113,6 +113,57 @@ describe("ScmCredentialsService", () => {
     );
   });
 
+  it("uses OAuth fallback when provider credential helper auth fails", async () => {
+    const expiresAtEpochMs = Date.now() + 60 * 60 * 1000;
+    const provider = makeProvider({
+      name: "github",
+      generateCredentialHelperAuth: vi
+        .fn()
+        .mockRejectedValue(new SourceControlProviderError("App not configured", "permanent")),
+    });
+    const fallback = vi.fn().mockResolvedValue({
+      username: "x-access-token",
+      password: "gho_user_token",
+      expiresAtEpochMs,
+    });
+
+    const result = await new ScmCredentialsService(
+      provider,
+      createTestLogger(),
+      fallback
+    ).getCredentials();
+
+    expect(result).toEqual({
+      ok: true,
+      username: "x-access-token",
+      password: "gho_user_token",
+      expiresAtEpochMs,
+    });
+    expect(fallback).toHaveBeenCalledOnce();
+  });
+
+  it("preserves provider error when OAuth fallback has no credentials", async () => {
+    const provider = makeProvider({
+      name: "github",
+      generateCredentialHelperAuth: vi
+        .fn()
+        .mockRejectedValue(new SourceControlProviderError("App not configured", "permanent")),
+    });
+    const fallback = vi.fn().mockResolvedValue(null);
+
+    const result = await new ScmCredentialsService(
+      provider,
+      createTestLogger(),
+      fallback
+    ).getCredentials();
+
+    expect(result).toEqual({
+      ok: false,
+      status: 500,
+      error: "App not configured",
+    });
+  });
+
   it("maps transient provider errors to 502", async () => {
     const provider = makeProvider({
       generateCredentialHelperAuth: vi

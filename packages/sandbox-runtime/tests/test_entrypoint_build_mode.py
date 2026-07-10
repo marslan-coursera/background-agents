@@ -1,6 +1,5 @@
 """Tests for entrypoint boot modes and git sync."""
 
-import json
 import os
 from dataclasses import replace
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
@@ -208,66 +207,6 @@ class TestImageBuildMode:
         assert sync_calls[0].kwargs["head_sha"] == "abc123def456"
 
     @pytest.mark.asyncio
-    async def test_build_mode_reports_repository_shas_per_repo(self, build_env, tmp_path):
-        """Multi-repo builds report one sha per repository, in position order."""
-        env = {
-            **build_env,
-            "SESSION_CONFIG": json.dumps(
-                {
-                    "branch": "main",
-                    "repositories": [
-                        {"repo_owner": "acme", "repo_name": "web", "branch": "main"},
-                        {"repo_owner": "acme", "repo_name": "api", "branch": "develop"},
-                    ],
-                }
-            ),
-        }
-        supervisor = _make_supervisor(env)
-        supervisor.workspace_path = tmp_path
-        supervisor.repositories = [
-            replace(repo, path=tmp_path / repo.name) for repo in supervisor.repositories
-        ]
-        for repo in supervisor.repositories:
-            repo.path.mkdir(parents=True, exist_ok=True)
-
-        supervisor.sync_repositories = AsyncMock(return_value=[])
-        supervisor.run_setup_script = AsyncMock(return_value=True)
-        supervisor.shutdown = AsyncMock()
-        supervisor.shutdown_event.set()
-        supervisor.log = MagicMock()
-
-        shas_by_cwd = {tmp_path / "web": b"aaa111\n", tmp_path / "api": b"bbb222\n"}
-
-        async def fake_subprocess(*args, **kwargs):
-            stdout = shas_by_cwd.get(kwargs.get("cwd"), b"")
-            mock_proc = MagicMock()
-            mock_proc.communicate = AsyncMock(return_value=(stdout, b""))
-            mock_proc.wait = AsyncMock(return_value=0)
-            mock_proc.returncode = 0
-            return mock_proc
-
-        with (
-            patch.dict(os.environ, env, clear=False),
-            patch(
-                "sandbox_runtime.entrypoint.asyncio.create_subprocess_exec",
-                side_effect=fake_subprocess,
-            ),
-        ):
-            await supervisor.run()
-
-        sync_calls = [
-            c
-            for c in supervisor.log.info.call_args_list
-            if c.args and c.args[0] == "git.sync_complete"
-        ]
-        assert len(sync_calls) == 1
-        assert sync_calls[0].kwargs["head_sha"] == "aaa111"
-        assert sync_calls[0].kwargs["repository_shas"] == [
-            {"repoOwner": "acme", "repoName": "web", "baseSha": "aaa111"},
-            {"repoOwner": "acme", "repoName": "api", "baseSha": "bbb222"},
-        ]
-
-    @pytest.mark.asyncio
     async def test_reports_success_callback_from_build_mode(self, build_env, tmp_path):
         """Build mode should report completion itself when callback metadata is configured."""
         supervisor = _make_supervisor(build_env)
@@ -290,7 +229,7 @@ class TestImageBuildMode:
             return mock_proc
 
         with (
-            patch.dict(os.environ, {**build_env, "SANDBOX_VERSION": "v99-test"}, clear=False),
+            patch.dict(os.environ, build_env, clear=False),
             patch(
                 "sandbox_runtime.entrypoint.asyncio.create_subprocess_exec",
                 side_effect=fake_subprocess,
@@ -305,10 +244,6 @@ class TestImageBuildMode:
         callback.report_success.assert_awaited_once_with(
             base_sha="abc123def456",
             build_duration_seconds=ANY,
-            repository_shas=[
-                {"repoOwner": "acme", "repoName": "my-repo", "baseSha": "abc123def456"}
-            ],
-            runtime_version="v99-test",
         )
         callback.report_failure.assert_not_called()
 
@@ -434,7 +369,7 @@ class TestNormalMode:
 
     @pytest.mark.asyncio
     async def test_uses_full_git_sync(self, base_env, tmp_path):
-        """A fresh boot clones (repo missing) then updates — the unified rule."""
+        """A fresh boot clones the missing repository without an extra fetch/reset."""
         supervisor = _make_supervisor(base_env)
         supervisor.repo_path = tmp_path / "nonexistent"
         _repoint_primary(supervisor)
@@ -457,7 +392,52 @@ class TestNormalMode:
             await supervisor.run()
 
         supervisor._clone_repo.assert_called_once_with(supervisor.repositories[0])
-        supervisor._update_existing_repo.assert_called_once_with(supervisor.repositories[0])
+        supervisor._update_existing_repo.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_bootstraps_empty_repo_when_remote_branch_is_missing(self, base_env, tmp_path):
+        """An empty GitHub repo reports a default branch before that branch exists."""
+        supervisor = _make_supervisor(base_env)
+        supervisor.repo_path = tmp_path / "empty-repo"
+        _repoint_primary(supervisor)
+        supervisor.log = MagicMock()
+
+        calls = []
+
+        async def fake_subprocess(*args, **kwargs):
+            calls.append((args, kwargs.get("cwd")))
+            proc = MagicMock()
+            if args[:2] == ("git", "clone"):
+                proc.communicate = AsyncMock(
+                    return_value=(b"", b"fatal: Remote branch main not found in upstream origin\n")
+                )
+                proc.returncode = 128
+            else:
+                proc.communicate = AsyncMock(return_value=(b"", b""))
+                proc.returncode = 0
+            return proc
+
+        with patch(
+            "sandbox_runtime.entrypoint.asyncio.create_subprocess_exec",
+            side_effect=fake_subprocess,
+        ):
+            result = await supervisor._clone_repo(supervisor.repositories[0])
+
+        assert result is True
+        assert (("git", "init", "-b", "main", str(supervisor.repo_path)), None) in calls
+        assert (
+            (
+                "git",
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/acme/my-repo.git",
+            ),
+            supervisor.repo_path,
+        ) in calls
+        supervisor.log.info.assert_any_call(
+            "git.empty_repo_bootstrap_complete", repo_path=str(supervisor.repo_path)
+        )
 
     @pytest.mark.asyncio
     async def test_runs_setup_script(self, base_env):

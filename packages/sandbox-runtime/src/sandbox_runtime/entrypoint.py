@@ -33,9 +33,9 @@ from .constants import (
     TTYD_PROXY_PORT,
     TTYD_PROXY_PORT_ENV_VAR,
     TUNNEL_ENV_FILE_PATH,
-    TUNNEL_ENV_SANDBOX_ID_KEY,
 )
 from .log_config import configure_logging, get_logger
+from .model_routing import model_string_for_opencode, route_model_for_opencode
 from .repo_config import RepoConfigError, RepoEntry, dump_repo_manifest, parse_repositories
 from .repo_image_callback import RepoImageBuildCallback
 
@@ -216,6 +216,10 @@ class SandboxSupervisor:
         """
         return re.sub(r"(https?://)([^/\s@]+)@", r"\1***@", stderr_text)
 
+    def _is_missing_remote_branch_error(self, stderr_text: str, branch: str) -> bool:
+        """Return True when git says the requested branch does not exist upstream."""
+        return f"Remote branch {branch} not found" in stderr_text
+
     # ------------------------------------------------------------------
     # Git primitives
     # ------------------------------------------------------------------
@@ -253,16 +257,61 @@ class SandboxSupervisor:
             return False
 
         if result.returncode != 0:
+            stderr_text = stderr.decode(errors="replace")
+            if self._is_missing_remote_branch_error(stderr_text, repo.branch):
+                return await self._bootstrap_empty_repo(repo)
+
             self.log.error(
                 "git.clone_error",
                 repo_owner=repo.owner,
                 repo_name=repo.name,
-                stderr=self._redact_git_stderr(stderr.decode()),
+                stderr=self._redact_git_stderr(stderr_text),
                 exit_code=result.returncode,
             )
             return False
 
         self.log.info("git.clone_complete", repo_path=str(repo.path))
+        return True
+
+    async def _bootstrap_empty_repo(self, repo: RepoEntry) -> bool:
+        """Initialize a local checkout for a repository with no remote commits yet.
+
+        GitHub can report a repository default branch (usually ``main``) before
+        that branch exists. In that state ``git clone --branch main`` fails even
+        though credentials and repository access are valid. Bootstrapping a
+        local empty repo lets the agent create the first commit and push it.
+        """
+        self.log.info(
+            "git.empty_repo_bootstrap_start",
+            repo_owner=repo.owner,
+            repo_name=repo.name,
+            branch=repo.branch,
+        )
+        repo.path.mkdir(parents=True, exist_ok=True)
+
+        commands = [
+            (("git", "init", "-b", repo.branch, str(repo.path)), None),
+            (("git", "remote", "add", "origin", self._build_repo_url(repo)), repo.path),
+        ]
+
+        for command, cwd in commands:
+            proc = await asyncio.create_subprocess_exec(
+                *command,
+                cwd=cwd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _stdout, stderr = await proc.communicate()
+            if proc.returncode != 0:
+                self.log.error(
+                    "git.empty_repo_bootstrap_error",
+                    command=command[:3],
+                    stderr=self._redact_git_stderr(stderr.decode(errors="replace")),
+                    exit_code=proc.returncode,
+                )
+                return False
+
+        self.log.info("git.empty_repo_bootstrap_complete", repo_path=str(repo.path))
         return True
 
     async def _ensure_credential_helper_configured(self) -> None:
@@ -497,8 +546,7 @@ class SandboxSupervisor:
             repo_path=str(repo.path),
         )
         if not repo.path.exists():
-            if not await self._clone_repo(repo):
-                return False
+            return await self._clone_repo(repo)
         return await self._update_existing_repo(repo)
 
     async def sync_repositories(self) -> list[RepoEntry]:
@@ -1166,8 +1214,16 @@ class SandboxSupervisor:
         # Build OpenCode config from session settings
         provider = self.session_config.get("provider", "anthropic")
         model = self.session_config.get("model", "claude-sonnet-4-6")
+        requested_model = f"{provider}/{model}"
+        routed_provider, routed_model, routed_from = route_model_for_opencode(requested_model)
+        if routed_from:
+            self.log.info(
+                "model.routed",
+                from_model=routed_from,
+                to_model=f"{routed_provider}/{routed_model}",
+            )
         opencode_config: dict = {
-            "model": f"{provider}/{model}",
+            "model": model_string_for_opencode(requested_model),
             "permission": {"*": {"*": "allow"}},
         }
 
@@ -1666,27 +1722,8 @@ class SandboxSupervisor:
         return ports
 
     def _clear_stale_tunnel_env_file(self) -> None:
-        """Remove a tunnel env file left behind by a previous sandbox.
-
-        Presence alone doesn't mean stale: the manager's write only needs the
-        container agent, so it can land before this entrypoint runs. A file
-        tagged with our own SANDBOX_ID is that fresh write and must survive;
-        anything else (snapshot/image leftover with dead URLs, or untagged) is
-        cleared so `_wait_for_tunnel_env_file` blocks until fresh URLs arrive.
-        """
+        """Remove any pre-existing tunnel env file inherited from a snapshot."""
         path = Path(TUNNEL_ENV_FILE_PATH)
-        # exists() follows symlinks, so a dangling symlink reads as absent —
-        # but it must still be cleared or it can break the manager's write.
-        if not path.exists() and not path.is_symlink():
-            return
-        if self.sandbox_id and self.sandbox_id != "unknown":
-            try:
-                own_marker = f"{TUNNEL_ENV_SANDBOX_ID_KEY}={self.sandbox_id}"
-                if own_marker in path.read_text().splitlines():
-                    self.log.info("tunnel.fresh_file_kept", path=str(path))
-                    return
-            except Exception as e:
-                self.log.warn("tunnel.stale_check_read_failed", path=str(path), exc=e)
         try:
             path.unlink(missing_ok=True)
             self.log.info("tunnel.stale_file_cleared", path=str(path))
@@ -1799,7 +1836,6 @@ class SandboxSupervisor:
 
         git_sync_success = False
         head_sha = ""
-        repository_shas: list[dict[str, str]] = []
         opencode_ready = False
         try:
             # Refuse to boot on an untrusted repository config — unsafe or
@@ -1840,25 +1876,9 @@ class SandboxSupervisor:
                         ),
                     )
             if image_build_mode and git_sync_success and self.repositories:
-                # repository_shas is the cross-language provenance document
-                # ([{repoOwner, repoName, baseSha}]): parsed from this event by
-                # the Modal build orchestrator, echoed through the
-                # build-complete callback, stored in environment_images, and
-                # compared against `git ls-remote` by the rebuild cron. The
-                # scalar head_sha stays for the single-repo repo-image path.
-                repository_shas = [
-                    {
-                        "repoOwner": repo.owner,
-                        "repoName": repo.name,
-                        "baseSha": await self._get_head_sha(repo),
-                    }
-                    for repo in self.repositories
-                ]
-                head_sha = repository_shas[0]["baseSha"]
+                head_sha = await self._get_head_sha(self.repositories[0])
                 if head_sha:
-                    self.log.info(
-                        "git.sync_complete", head_sha=head_sha, repository_shas=repository_shas
-                    )
+                    self.log.info("git.sync_complete", head_sha=head_sha)
             self.git_sync_complete.set()
 
             # Phase 2: Setup hooks, members in position order, only for fresh
@@ -1918,21 +1938,11 @@ class SandboxSupervisor:
             # builds — they are installed at first use via npx at session start.
             if image_build_mode:
                 duration_ms = int((time.time() - startup_start) * 1000)
-                # runtime_version is reported by the build itself (design
-                # §7.3): the baked image's SANDBOX_VERSION is the ground
-                # truth, so orchestrators never guess it from their own code.
-                runtime_version = os.environ.get("SANDBOX_VERSION", "")
-                self.log.info(
-                    "image_build.complete",
-                    duration_ms=duration_ms,
-                    runtime_version=runtime_version,
-                )
+                self.log.info("image_build.complete", duration_ms=duration_ms)
                 if repo_image_callback:
                     reported = await repo_image_callback.report_success(
                         base_sha=head_sha,
                         build_duration_seconds=time.time() - startup_start,
-                        repository_shas=repository_shas,
-                        runtime_version=runtime_version,
                     )
                     if not reported:
                         raise RuntimeError("repo image build-complete callback failed")

@@ -64,6 +64,12 @@ export interface Env {
   MODAL_TOKEN_SECRET?: string;
   MODAL_API_SECRET?: string; // Shared secret for authenticating with Modal endpoints
   ANTHROPIC_API_KEY?: string; // Anthropic API key for Claude models
+  AWS_ACCESS_KEY_ID?: string; // AWS access key for Amazon Bedrock models
+  AWS_SECRET_ACCESS_KEY?: string; // AWS secret access key for Amazon Bedrock models
+  AWS_SESSION_TOKEN?: string; // Optional AWS session token for temporary Bedrock credentials
+  AWS_REGION?: string; // AWS region for Amazon Bedrock models
+  AWS_DEFAULT_REGION?: string; // AWS SDK fallback region for Amazon Bedrock models
+  AWS_BEARER_TOKEN_BEDROCK?: string; // Optional Bedrock bearer token auth
   DAYTONA_API_KEY?: string; // Daytona REST API key (Bearer auth + HMAC derivation)
   OPENCOMPUTER_API_KEY?: string; // OpenComputer REST API key (X-API-Key auth + HMAC derivation)
   VERCEL_TOKEN?: string; // Vercel API access token for Sandbox API
@@ -86,7 +92,7 @@ export interface Env {
   WORKER_URL?: string; // Base URL for the worker (for callbacks)
   WEB_APP_URL?: string; // Base URL for the web app (for PR links)
   CF_ACCOUNT_ID?: string; // Cloudflare account ID
-  SANDBOX_PROVIDER?: string; // "modal" (default), "daytona", "vercel", or "opencomputer"
+  SANDBOX_PROVIDER?: string; // "modal" (default), "daytona", "vercel", "opencomputer", or "opensandbox"
   MODAL_WORKSPACE?: string; // Modal workspace name
   MODAL_ENVIRONMENT?: string; // Modal environment name for dashboard URLs
   MODAL_ENVIRONMENT_WEB_SUFFIX?: string; // Modal environment web suffix for endpoint URLs
@@ -97,6 +103,12 @@ export interface Env {
   DAYTONA_TARGET?: string; // Optional Daytona target name
   OPENCOMPUTER_API_URL?: string; // OpenComputer REST API base URL
   OPENCOMPUTER_TEMPLATE?: string; // Declarative template containing sandbox runtime
+  OPEN_SANDBOX_API_URL?: string; // OpenSandbox lifecycle API base URL, with or without /v1
+  OPEN_SANDBOX_API_KEY?: string; // OpenSandbox API key for OPEN-SANDBOX-API-KEY
+  OPEN_SANDBOX_IMAGE?: string; // Image containing OpenInspect sandbox runtime + dev toolchain
+  OPEN_SANDBOX_ENTRYPOINT_JSON?: string; // JSON string array; defaults to OpenInspect runtime entrypoint
+  OPEN_SANDBOX_USE_SERVER_PROXY?: string; // Boolean; default true
+  OPEN_SANDBOX_RESOURCE_LIMITS_JSON?: string; // JSON object; defaults to provider resource limits
   VERCEL_PROJECT_ID?: string; // Vercel project ID used for Sandbox API scope
   VERCEL_TEAM_ID?: string; // Optional Vercel team ID used for Sandbox API scope
   VERCEL_BASE_SNAPSHOT_ID?: string; // Optional prebuilt base snapshot with sandbox runtime

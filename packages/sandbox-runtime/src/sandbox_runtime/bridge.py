@@ -31,6 +31,8 @@ from websockets.exceptions import InvalidStatus
 
 from .constants import BOOT_WARNINGS_FILE_PATH, REPO_MANIFEST_FILE_PATH
 from .log_config import configure_logging, get_logger
+from .model_routing import route_model_for_opencode
+from .preview_launcher import PreviewLauncher, PreviewLaunchResult
 from .repo_config import find_repo_entry, load_repo_manifest
 from .types import GitUser
 
@@ -220,6 +222,15 @@ class AgentBridge:
         "push_complete",
         "push_error",
     }
+    PREVIEW_CONFIG_REMINDER = """\
+<openinspect-preview>
+When creating or modifying a runnable web application, declare how to preview it in
+`.openinspect/preview.json`. Use this shape:
+{"version":1,"apps":[{"name":"frontend","cwd":"frontend","command":"npm run dev -- --hostname 0.0.0.0 --port 3000","port":3000,"healthPath":"/"}]}
+Use one entry per process. Pick ports that are configured as sandbox tunnel ports when the user
+needs browser access. Do not describe localhost URLs as user-accessible unless they are tunnel URLs.
+</openinspect-preview>
+"""
 
     def __init__(
         self,
@@ -266,6 +277,8 @@ class AgentBridge:
 
         # HTTP client for OpenCode API
         self.http_client: httpx.AsyncClient | None = None
+        self.preview_launcher = PreviewLauncher(workspace_path=self.repo_path, log=self.log)
+        self._emitted_preview_keys: set[str] = set()
 
         # Track the current prompt task so _handle_stop can cancel it
         self._current_prompt_task: asyncio.Task[None] | None = None
@@ -752,6 +765,9 @@ class AgentBridge:
             if had_error:
                 outcome = "error"
 
+            if not had_error:
+                await self._launch_configured_previews(message_id)
+
             await self._send_event(
                 {
                     "type": "execution_complete",
@@ -782,6 +798,70 @@ class AgentBridge:
                 outcome=outcome,
                 duration_ms=duration_ms,
             )
+
+    async def _launch_configured_previews(self, message_id: str) -> None:
+        """Start agent-declared preview apps and emit preview artifacts."""
+        repositories = load_repo_manifest(self.repo_manifest_path)
+        results = await self.preview_launcher.launch(repositories)
+        for result in results:
+            if result.ready and result.url:
+                artifact_key = f"{result.app.key}:{result.app.fingerprint}:{result.url}"
+                if artifact_key in self._emitted_preview_keys:
+                    continue
+                self._emitted_preview_keys.add(artifact_key)
+                await self._send_event(self._preview_artifact_event(result, message_id))
+                continue
+
+            if result.error or (result.ready and not result.url):
+                await self._send_event(
+                    {
+                        "type": "warning",
+                        "scope": "start",
+                        "message": self._preview_warning_message(result),
+                        "repoOwner": result.app.repo_owner,
+                        "repoName": result.app.repo_name,
+                        "messageId": message_id,
+                    }
+                )
+
+    def _preview_artifact_event(
+        self, result: PreviewLaunchResult, message_id: str
+    ) -> dict[str, Any]:
+        app = result.app
+        timestamp_ms = int(time.time() * 1000)
+        artifact_id = f"preview-{self._artifact_slug(app.name)}-{app.port}-{timestamp_ms}"
+        return {
+            "type": "artifact",
+            "artifactType": "preview",
+            "artifactId": artifact_id,
+            "url": result.url,
+            "messageId": message_id,
+            "metadata": {
+                "previewStatus": "active",
+                "name": app.name,
+                "port": app.port,
+                "cwd": str(app.cwd),
+                "command": app.command,
+                "healthPath": app.health_path,
+                "logPath": str(result.log_path) if result.log_path else None,
+                "repoOwner": app.repo_owner,
+                "repoName": app.repo_name,
+            },
+        }
+
+    def _preview_warning_message(self, result: PreviewLaunchResult) -> str:
+        app = result.app
+        if result.ready and not result.url:
+            return (
+                f"Preview app {app.name!r} is running on port {app.port}, "
+                "but that port has no configured tunnel URL."
+            )
+        return f"Preview app {app.name!r} did not become ready: {result.error}"
+
+    @staticmethod
+    def _artifact_slug(value: str) -> str:
+        slug = re.sub(r"[^A-Za-z0-9._-]+", "-", value.strip()).strip("-")
+        return slug[:64] or "app"
 
     async def _create_opencode_session(self) -> None:
         """Create a new OpenCode session."""
@@ -939,16 +1019,21 @@ class AgentBridge:
                                  and assistant responses will have parentID pointing to it.
             reasoning_effort: Optional reasoning effort level (e.g., "high", "max")
         """
-        request_body: dict[str, Any] = {"parts": [{"type": "text", "text": content}]}
+        request_body: dict[str, Any] = {
+            "parts": [{"type": "text", "text": self._content_with_preview_contract(content)}]
+        }
 
         if opencode_message_id:
             request_body["messageID"] = opencode_message_id
 
         if model:
-            if "/" in model:
-                provider_id, model_id = model.split("/", 1)
-            else:
-                provider_id, model_id = "anthropic", model
+            provider_id, model_id, routed_from = route_model_for_opencode(model)
+            if routed_from:
+                self.log.info(
+                    "model.routed",
+                    from_model=routed_from,
+                    to_model=f"{provider_id}/{model_id}",
+                )
             model_spec: dict[str, Any] = {
                 "providerID": provider_id,
                 "modelID": model_id,
@@ -978,6 +1063,15 @@ class AgentBridge:
             request_body["model"] = model_spec
 
         return request_body
+
+    def _content_with_preview_contract(self, content: str) -> str:
+        if os.environ.get("OPENINSPECT_PREVIEW_CONFIG_REMINDER", "true").lower() in (
+            "0",
+            "false",
+            "no",
+        ):
+            return content
+        return f"{self.PREVIEW_CONFIG_REMINDER}\n{content}"
 
     async def _parse_sse_stream(
         self,

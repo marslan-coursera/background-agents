@@ -1,6 +1,7 @@
 import { createModalClient } from "./client";
 import { createDaytonaRestClient } from "./daytona-rest-client";
 import { createOpenComputerRestClient } from "./opencomputer-rest-client";
+import { createOpenSandboxRestClient } from "./opensandbox-rest-client";
 import { resolveSandboxBackendName, type SandboxBackendName } from "./provider-name";
 import type { SandboxProvider } from "./provider";
 import { createDaytonaProvider, type DaytonaSandboxProvider } from "./providers/daytona-provider";
@@ -9,10 +10,17 @@ import {
   createOpenComputerProvider,
   type OpenComputerSandboxProvider,
 } from "./providers/opencomputer-provider";
+import {
+  createOpenSandboxProvider,
+  type OpenSandboxProvider,
+} from "./providers/opensandbox-provider";
 import { createVercelSandboxClient } from "./providers/vercel/client";
 import { createVercelProvider, type VercelSandboxProvider } from "./providers/vercel/provider";
 import { resolveScmProviderFromEnv } from "../source-control";
 import type { Env } from "../types";
+
+const DEFAULT_OPEN_SANDBOX_ENTRYPOINT = ["python", "-m", "sandbox_runtime.entrypoint"];
+const DEFAULT_OPEN_SANDBOX_RESOURCE_LIMITS = { cpu: "2000m", memory: "4Gi" };
 
 function createModalProviderFromEnv(env: Env): ModalSandboxProvider {
   if (!env.MODAL_API_SECRET || !env.MODAL_WORKSPACE) {
@@ -77,6 +85,46 @@ function createOpenComputerProviderFromEnv(env: Env): OpenComputerSandboxProvide
     codeServerPasswordSecret: env.OPENCOMPUTER_API_KEY,
     llmEnvVars: {
       ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY,
+      AWS_ACCESS_KEY_ID: env.AWS_ACCESS_KEY_ID,
+      AWS_SECRET_ACCESS_KEY: env.AWS_SECRET_ACCESS_KEY,
+      AWS_SESSION_TOKEN: env.AWS_SESSION_TOKEN,
+      AWS_REGION: env.AWS_REGION,
+      AWS_DEFAULT_REGION: env.AWS_DEFAULT_REGION,
+      AWS_BEARER_TOKEN_BEDROCK: env.AWS_BEARER_TOKEN_BEDROCK,
+    },
+  });
+}
+
+function createOpenSandboxProviderFromEnv(env: Env): OpenSandboxProvider {
+  if (!env.OPEN_SANDBOX_API_URL || !env.OPEN_SANDBOX_IMAGE) {
+    throw new Error(
+      "OPEN_SANDBOX_API_URL and OPEN_SANDBOX_IMAGE are required when SANDBOX_PROVIDER=opensandbox"
+    );
+  }
+
+  const client = createOpenSandboxRestClient({
+    apiUrl: env.OPEN_SANDBOX_API_URL,
+    apiKey: env.OPEN_SANDBOX_API_KEY,
+    image: env.OPEN_SANDBOX_IMAGE,
+    entrypoint: parseEntrypointEnv(env.OPEN_SANDBOX_ENTRYPOINT_JSON),
+    useServerProxy: parseBooleanEnv(
+      "OPEN_SANDBOX_USE_SERVER_PROXY",
+      env.OPEN_SANDBOX_USE_SERVER_PROXY,
+      true
+    ),
+    resourceLimits: parseResourceLimitsEnv(env.OPEN_SANDBOX_RESOURCE_LIMITS_JSON),
+  });
+
+  return createOpenSandboxProvider(client, {
+    codeServerPasswordSecret: env.OPEN_SANDBOX_API_KEY ?? env.TOKEN_ENCRYPTION_KEY,
+    llmEnvVars: {
+      ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY,
+      AWS_ACCESS_KEY_ID: env.AWS_ACCESS_KEY_ID,
+      AWS_SECRET_ACCESS_KEY: env.AWS_SECRET_ACCESS_KEY,
+      AWS_SESSION_TOKEN: env.AWS_SESSION_TOKEN,
+      AWS_REGION: env.AWS_REGION,
+      AWS_DEFAULT_REGION: env.AWS_DEFAULT_REGION,
+      AWS_BEARER_TOKEN_BEDROCK: env.AWS_BEARER_TOKEN_BEDROCK,
     },
   });
 }
@@ -119,6 +167,7 @@ export function createSandboxProviderFromEnv(
   env: Env,
   backend: "opencomputer"
 ): OpenComputerSandboxProvider;
+export function createSandboxProviderFromEnv(env: Env, backend: "opensandbox"): OpenSandboxProvider;
 export function createSandboxProviderFromEnv(
   env: Env,
   backend?: SandboxBackendName
@@ -134,6 +183,8 @@ export function createSandboxProviderFromEnv(
       return createVercelProviderFromEnv(env);
     case "opencomputer":
       return createOpenComputerProviderFromEnv(env);
+    case "opensandbox":
+      return createOpenSandboxProviderFromEnv(env);
     case "modal":
       return createModalProviderFromEnv(env);
   }
@@ -148,4 +199,58 @@ function parseNumericEnv(name: string, value: string | undefined, defaultValue: 
     throw new Error(`${name} must be a valid number`);
   }
   return parsed;
+}
+
+function parseEntrypointEnv(value: string | undefined): string[] {
+  if (!value?.trim()) {
+    return [...DEFAULT_OPEN_SANDBOX_ENTRYPOINT];
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    throw new Error("OPEN_SANDBOX_ENTRYPOINT_JSON must be a JSON string array");
+  }
+
+  if (!Array.isArray(parsed) || parsed.some((entry) => typeof entry !== "string")) {
+    throw new Error("OPEN_SANDBOX_ENTRYPOINT_JSON must be a JSON string array");
+  }
+  if (parsed.length === 0) {
+    throw new Error("OPEN_SANDBOX_ENTRYPOINT_JSON must not be empty");
+  }
+  return parsed;
+}
+
+function parseBooleanEnv(name: string, value: string | undefined, defaultValue: boolean): boolean {
+  const raw = value?.trim().toLowerCase();
+  if (!raw) return defaultValue;
+  if (["1", "true", "yes", "on"].includes(raw)) return true;
+  if (["0", "false", "no", "off"].includes(raw)) return false;
+  throw new Error(`${name} must be a boolean`);
+}
+
+function parseResourceLimitsEnv(value: string | undefined): Record<string, string> {
+  if (!value?.trim()) {
+    return { ...DEFAULT_OPEN_SANDBOX_RESOURCE_LIMITS };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    throw new Error("OPEN_SANDBOX_RESOURCE_LIMITS_JSON must be a JSON object of string values");
+  }
+
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    Array.isArray(parsed) ||
+    Object.entries(parsed).some(
+      ([key, entry]) => !key || typeof entry !== "string" || !entry.trim()
+    )
+  ) {
+    throw new Error("OPEN_SANDBOX_RESOURCE_LIMITS_JSON must be a JSON object of string values");
+  }
+  return parsed as Record<string, string>;
 }

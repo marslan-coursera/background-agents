@@ -52,4 +52,44 @@ describe("createSandboxProviderFromEnv", () => {
       "DAYTONA_AUTO_ARCHIVE_INTERVAL_MINUTES must be a valid number"
     );
   });
+
+  it("rejects malformed OpenSandbox entrypoint configuration", () => {
+    const env = createEnv({
+      OPEN_SANDBOX_API_URL: "http://opensandbox.test",
+      OPEN_SANDBOX_API_KEY: "opensandbox-key",
+      OPEN_SANDBOX_IMAGE: "ghcr.io/acme/openinspect-runtime:latest",
+      OPEN_SANDBOX_ENTRYPOINT_JSON: "not-json",
+    });
+
+    expect(() => createSandboxProviderFromEnv(env, "opensandbox")).toThrow(
+      "OPEN_SANDBOX_ENTRYPOINT_JSON must be a JSON string array"
+    );
+  });
+
+  it("rejects malformed OpenSandbox resource limits configuration", () => {
+    const env = createEnv({
+      OPEN_SANDBOX_API_URL: "http://opensandbox.test",
+      OPEN_SANDBOX_API_KEY: "opensandbox-key",
+      OPEN_SANDBOX_IMAGE: "ghcr.io/acme/openinspect-runtime:latest",
+      OPEN_SANDBOX_RESOURCE_LIMITS_JSON: '{"cpu":2}',
+    });
+
+    expect(() => createSandboxProviderFromEnv(env, "opensandbox")).toThrow(
+      "OPEN_SANDBOX_RESOURCE_LIMITS_JSON must be a JSON object of string values"
+    );
+  });
+
+  it("creates an OpenSandbox provider from env", () => {
+    const provider = createSandboxProviderFromEnv(
+      createEnv({
+        OPEN_SANDBOX_API_URL: "http://opensandbox.test",
+        OPEN_SANDBOX_API_KEY: "opensandbox-key",
+        OPEN_SANDBOX_IMAGE: "ghcr.io/acme/openinspect-runtime:latest",
+      }),
+      "opensandbox"
+    );
+
+    expect(provider.name).toBe("opensandbox");
+    expect(provider.capabilities.supportsExplicitStop).toBe(true);
+  });
 });

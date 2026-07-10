@@ -10,6 +10,9 @@ It is organized by goal so you can pick the fastest path:
 | Path B | Contribute code locally (lint/typecheck/tests)      | ~15-30 min |
 | Path C | Deploy your own full stack                          | ~1-3 hours |
 
+For the local OpenSandbox/Rancher Desktop agent lab setup, use
+[LOCAL_OPENSANDBOX_AGENT_LAB.md](./LOCAL_OPENSANDBOX_AGENT_LAB.md).
+
 ## Important Context
 
 Open-Inspect is designed for **single-tenant** use. Everyone in your deployment shares the same

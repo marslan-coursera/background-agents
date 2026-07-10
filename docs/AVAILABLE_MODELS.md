@@ -2,7 +2,8 @@
 
 Open-Inspect exposes these models in the model picker and integration preferences. The default
 enabled set includes Anthropic and OpenAI models. OpenCode Zen, Z.AI Coding Plan, and DeepSeek
-models are available but must be enabled in **Settings > Models**. Z.AI Coding Plan requires
+models are available but must be enabled in **Settings > Models**. Amazon Bedrock models are also
+available as opt-in models and require AWS Bedrock credentials. Z.AI Coding Plan requires
 `ZHIPU_API_KEY`; DeepSeek requires `DEEPSEEK_API_KEY`.
 
 ## Anthropic
@@ -23,15 +24,14 @@ models are available but must be enabled in **Settings > Models**. Z.AI Coding P
 OpenAI models require ChatGPT OAuth credentials. See [Using OpenAI Models](OPENAI_MODELS.md) for
 setup instructions.
 
-| Model ID                     | Display name        | Description                                  | Reasoning efforts              | Default effort |
-| ---------------------------- | ------------------- | -------------------------------------------- | ------------------------------ | -------------- |
-| `openai/gpt-5.4`             | GPT 5.4             | Flagship model                               | none, low, medium, high, xhigh | Not set        |
-| `openai/gpt-5.5`             | GPT 5.5             | Latest flagship model                        | none, low, medium, high, xhigh | Not set        |
-| `openai/gpt-5.6-sol`         | GPT 5.6 Sol         | Frontier model for complex professional work | none, low, medium, high, xhigh | Not set        |
-| `openai/gpt-5.6-terra`       | GPT 5.6 Terra       | Balanced, cost-efficient everyday work       | none, low, medium, high, xhigh | Not set        |
-| `openai/gpt-5.6-luna`        | GPT 5.6 Luna        | Fast, cost-efficient high-volume workloads   | none, low, medium, high, xhigh | Not set        |
-| `openai/gpt-5.3-codex`       | GPT 5.3 Codex       | Latest codex                                 | low, medium, high, xhigh       | high           |
-| `openai/gpt-5.3-codex-spark` | GPT 5.3 Codex Spark | Low-latency codex variant                    | low, medium, high, xhigh       | high           |
+| Model ID                     | Display name        | Description               | Reasoning efforts              | Default effort |
+| ---------------------------- | ------------------- | ------------------------- | ------------------------------ | -------------- |
+| `openai/gpt-5.2`             | GPT 5.2             | 400K context, fast        | none, low, medium, high, xhigh | Not set        |
+| `openai/gpt-5.4`             | GPT 5.4             | Flagship model            | none, low, medium, high, xhigh | Not set        |
+| `openai/gpt-5.5`             | GPT 5.5             | Latest flagship model     | none, low, medium, high, xhigh | Not set        |
+| `openai/gpt-5.2-codex`       | GPT 5.2 Codex       | Optimized for code        | low, medium, high, xhigh       | high           |
+| `openai/gpt-5.3-codex`       | GPT 5.3 Codex       | Latest codex              | low, medium, high, xhigh       | high           |
+| `openai/gpt-5.3-codex-spark` | GPT 5.3 Codex Spark | Low-latency codex variant | low, medium, high, xhigh       | high           |
 
 ## OpenCode Zen
 
@@ -43,6 +43,22 @@ setup instructions.
 | `opencode/qwen3.7-max`  | Qwen3.7 Max  | Alibaba Cloud | Not supported     | N/A            |
 | `opencode/glm-5`        | GLM 5        | Z.ai 744B MoE | Not supported     | N/A            |
 | `opencode/glm-5.1`      | GLM 5.1      | Z.ai          | Not supported     | N/A            |
+
+## Amazon Bedrock
+
+Amazon Bedrock models require AWS credentials in the sandbox environment. For OpenSandbox local
+development, export local AWS profile credentials and pass `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, and `AWS_REGION` through the control plane env or
+Open-Inspect secrets.
+
+| Model ID                                                        | Display name      | Description        | Reasoning efforts | Default effort |
+| --------------------------------------------------------------- | ----------------- | ------------------ | ----------------- | -------------- |
+| `amazon-bedrock/anthropic.claude-sonnet-4-5-20250929-v1:0`      | Claude Sonnet 4.5 | via Amazon Bedrock | Not supported     | N/A            |
+| `amazon-bedrock/anthropic.claude-sonnet-4-6`                    | Claude Sonnet 4.6 | via Amazon Bedrock | Not supported     | N/A            |
+| `amazon-bedrock/anthropic.claude-opus-4-5-20251101-v1:0`        | Claude Opus 4.5   | via Amazon Bedrock | Not supported     | N/A            |
+| `amazon-bedrock/anthropic.claude-opus-4-6-v1`                   | Claude Opus 4.6   | via Amazon Bedrock | Not supported     | N/A            |
+| `amazon-bedrock/amazon.nova-pro-v1:0`                           | Nova Pro          | Amazon Bedrock     | Not supported     | N/A            |
+| `amazon-bedrock/openai.gpt-oss-120b-1:0`                        | GPT OSS 120B      | via Amazon Bedrock | Not supported     | N/A            |
 
 ## Z.AI Coding Plan
 

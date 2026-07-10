@@ -48,6 +48,7 @@ import {
   type SourceControlProvider,
   type GitPushSpec,
 } from "../source-control";
+import type { CredentialHelperAuth } from "../source-control/types";
 import type {
   Env,
   ClientInfo,
@@ -422,7 +423,9 @@ export class SessionDO extends DurableObject<Env> {
         isOpenAISecretsConfigured: () =>
           Boolean(this.env.DB && this.env.REPO_SECRETS_ENCRYPTION_KEY),
         getScmCredentials: () =>
-          new ScmCredentialsService(this.sourceControlProvider, this.log).getCredentials(),
+          new ScmCredentialsService(this.sourceControlProvider, this.log, () =>
+            this.getScmOAuthCredentialFallback()
+          ).getCredentials(),
         broadcast: (message) => this.broadcast(message),
         generateId: () => generateId(),
         now: () => Date.now(),
@@ -431,6 +434,34 @@ export class SessionDO extends DurableObject<Env> {
     }
 
     return this._sandboxHandler;
+  }
+
+  private async getScmOAuthCredentialFallback(): Promise<CredentialHelperAuth | null> {
+    const processingMessage = this.repository.getProcessingMessageAuthor();
+    const processingParticipant = processingMessage
+      ? this.repository.getParticipantById(processingMessage.author_id)
+      : null;
+    const participant =
+      processingParticipant ??
+      this.repository.listParticipants().find((row) => row.scm_access_token_encrypted);
+
+    if (!participant) {
+      this.log.info("SCM credential helper OAuth fallback unavailable: no participant token");
+      return null;
+    }
+
+    const auth = await this.participantService.resolveAuthForSandboxGit(participant);
+    if (!auth?.token) {
+      return null;
+    }
+
+    const resolvedParticipant = this.repository.getParticipantById(participant.id) ?? participant;
+
+    return {
+      username: this.sourceControlProvider.name === "gitlab" ? "oauth2" : "x-access-token",
+      password: auth.token,
+      expiresAtEpochMs: resolvedParticipant.scm_token_expires_at ?? Date.now() + 8 * 60 * 60 * 1000,
+    };
   }
 
   private get wsTokenHandler(): WsTokenHandler {
@@ -1688,7 +1719,7 @@ export class SessionDO extends DurableObject<Env> {
 
     // Environment provenance: the id is stored on the session; the name is
     // resolved live (resolveEnvironmentName) so a deleted environment surfaces
-    // as null — the UI renders "environment deleted" (§7.6).
+    // as null.
     const environmentId = session?.environment_id ?? null;
     const environmentName = await this.resolveEnvironmentName(environmentId);
 
@@ -1707,6 +1738,8 @@ export class SessionDO extends DurableObject<Env> {
       reasoningEffort: session?.reasoning_effort ?? undefined,
       isProcessing,
       parentSessionId: session?.parent_session_id ?? null,
+      environmentId,
+      environmentName,
       totalCost: session?.total_cost ?? 0,
       codeServerUrl: sandbox?.code_server_url ?? null,
       codeServerPassword,
@@ -1715,31 +1748,7 @@ export class SessionDO extends DurableObject<Env> {
       ttydToken,
       sandboxDashboardUrl: this.getSandboxDashboardUrl(sandbox?.modal_object_id),
       repositories: this.getSessionRepositoryStates(session),
-      environmentId,
-      environmentName,
     };
-  }
-
-  /**
-   * The launch environment's current display name, or null when the session has
-   * no environment or the environment was deleted after launch (§7.6). Resolved
-   * live rather than snapshotted so deletion is reflected; best-effort, so a
-   * lookup failure resolves null rather than failing the whole state read.
-   */
-  private async resolveEnvironmentName(environmentId: string | null): Promise<string | null> {
-    if (!environmentId || !this.env.DB) {
-      return null;
-    }
-    try {
-      const environment = await new EnvironmentStore(this.env.DB).getById(environmentId);
-      return environment?.name ?? null;
-    } catch (e) {
-      this.log.warn("Failed to resolve environment name for session state", {
-        environment_id: environmentId,
-        error: e instanceof Error ? e.message : String(e),
-      });
-      return null;
-    }
   }
 
   /**
@@ -1764,6 +1773,28 @@ export class SessionDO extends DurableObject<Env> {
         member.row?.current_sha ?? (member.isPrimary ? (session?.current_sha ?? null) : null),
       prUrl: prUrlForRepo(member.repoOwner, member.repoName, member.isPrimary),
     }));
+  }
+
+  /**
+   * The launch environment's current display name, or null when the session has
+   * no environment or the environment was deleted after launch. Resolved live
+   * rather than snapshotted so deletion is reflected; best-effort, so a lookup
+   * failure resolves null rather than failing the whole state read.
+   */
+  private async resolveEnvironmentName(environmentId: string | null): Promise<string | null> {
+    if (!environmentId || !this.env.DB) {
+      return null;
+    }
+    try {
+      const environment = await new EnvironmentStore(this.env.DB).getById(environmentId);
+      return environment?.name ?? null;
+    } catch (e) {
+      this.log.warn("Failed to resolve environment name for session state", {
+        environment_id: environmentId,
+        error: e instanceof Error ? e.message : String(e),
+      });
+      return null;
+    }
   }
 
   /** Per-repo PR URL lookup over the session's PR artifacts. */

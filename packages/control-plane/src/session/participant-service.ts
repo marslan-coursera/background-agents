@@ -454,4 +454,61 @@ export class ParticipantService {
       return { auth: null };
     }
   }
+
+  /**
+   * Resolve a participant OAuth token for sandbox git credential helper calls.
+   *
+   * This mirrors PR auth resolution, but uses neutral logging because the
+   * sandbox may request git credentials during initial clone, fetch, or push.
+   */
+  async resolveAuthForSandboxGit(
+    participant: ParticipantRow
+  ): Promise<SourceControlAuthContext | null> {
+    let resolvedParticipant = participant;
+
+    if (!resolvedParticipant.scm_access_token_encrypted) {
+      this.log.info("Sandbox git auth: participant has no OAuth token", {
+        user_id: resolvedParticipant.user_id,
+      });
+      return null;
+    }
+
+    if (this.isScmTokenExpired(resolvedParticipant)) {
+      this.log.warn("Sandbox git auth: SCM token expired, attempting server-side refresh", {
+        user_id: resolvedParticipant.user_id,
+      });
+
+      const refreshed = await this.refreshToken(resolvedParticipant);
+      if (refreshed) {
+        resolvedParticipant = refreshed;
+      } else {
+        this.log.warn("Sandbox git auth: SCM token expired and refresh failed", {
+          user_id: resolvedParticipant.user_id,
+        });
+        return null;
+      }
+    }
+
+    if (!resolvedParticipant.scm_access_token_encrypted) {
+      return null;
+    }
+
+    try {
+      const accessToken = await decryptToken(
+        resolvedParticipant.scm_access_token_encrypted,
+        this.env.TOKEN_ENCRYPTION_KEY
+      );
+
+      return {
+        authType: "oauth",
+        token: accessToken,
+      };
+    } catch (error) {
+      this.log.error("Sandbox git auth: failed to decrypt SCM token", {
+        user_id: resolvedParticipant.user_id,
+        error: error instanceof Error ? error : String(error),
+      });
+      return null;
+    }
+  }
 }

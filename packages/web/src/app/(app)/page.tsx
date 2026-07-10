@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { formatModelNameLower } from "@/lib/format";
 import { SHORTCUT_LABELS } from "@/lib/keyboard-shortcuts";
+import { NO_REPOSITORY_LABEL } from "@/lib/repo-label";
 import { isUnarchivedSessionListKey } from "@/lib/session-list";
 import { APP_NAME } from "@/lib/site-config";
 import {
@@ -19,27 +20,61 @@ import {
   type ModelCategory,
 } from "@open-inspect/shared";
 import { useEnabledModels } from "@/hooks/use-enabled-models";
-import {
-  useSessionTargetPicker,
-  type SessionTargetSelection,
-} from "@/hooks/use-session-target-picker";
-import { SessionTargetPicker } from "@/components/session-target-picker";
+import { useRepos, type Repo } from "@/hooks/use-repos";
+import { useBranches } from "@/hooks/use-branches";
 import { ReasoningEffortPills } from "@/components/reasoning-effort-pills";
-import { SidebarIcon, ModelIcon, SendIcon } from "@/components/ui/icons";
+import {
+  SidebarIcon,
+  RepoIcon,
+  ModelIcon,
+  BranchIcon,
+  ChevronDownIcon,
+  SendIcon,
+} from "@/components/ui/icons";
 import { Combobox, type ComboboxGroup } from "@/components/ui/combobox";
 
+const LAST_SELECTED_REPO_STORAGE_KEY = "open-inspect-last-selected-repo";
 const LAST_SELECTED_MODEL_STORAGE_KEY = "open-inspect-last-selected-model";
 const LAST_SELECTED_REASONING_EFFORT_STORAGE_KEY = "open-inspect-last-selected-reasoning-effort";
+const NO_REPOSITORY_OPTION_VALUE = "__no_repository__";
+
+type SessionTarget = { kind: "none" } | { kind: "repo"; repoFullName: string };
+
+function parseRepoFullName(repoFullName: string): { owner: string; name: string } | null {
+  const [owner, name] = repoFullName.split("/");
+  return owner && name ? { owner, name } : null;
+}
+
+function getTargetSelectValue(target: SessionTarget | null): string {
+  if (!target) return "";
+  return target.kind === "none" ? NO_REPOSITORY_OPTION_VALUE : target.repoFullName;
+}
+
+function parseTargetSelectValue(value: string): SessionTarget {
+  return value === NO_REPOSITORY_OPTION_VALUE
+    ? { kind: "none" }
+    : { kind: "repo", repoFullName: value };
+}
+
+async function readErrorMessage(response: Response, fallback: string): Promise<string> {
+  try {
+    const data = (await response.json()) as { error?: unknown };
+    return typeof data.error === "string" && data.error.trim() ? data.error : fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 export default function Home() {
   const { data: session } = useSession();
   const router = useRouter();
-  const picker = useSessionTargetPicker();
-  const { sessionTarget, selectedBranch, configKey, buildRequestFields, isLaunchable } = picker;
+  const { repos, loading: loadingRepos } = useRepos();
+  const [sessionTarget, setSessionTarget] = useState<SessionTarget | null>(null);
   const [selectedModel, setSelectedModel] = useState<string>(DEFAULT_MODEL);
   const [reasoningEffort, setReasoningEffort] = useState<string | undefined>(
     getDefaultReasoningEffort(DEFAULT_MODEL)
   );
+  const [selectedBranch, setSelectedBranch] = useState<string>("");
   const [prompt, setPrompt] = useState("");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
@@ -47,11 +82,40 @@ export default function Home() {
   const [isCreatingSession, setIsCreatingSession] = useState(false);
   const sessionCreationPromise = useRef<Promise<string | null> | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
-  // Keyed by the picker's configKey so environment/ad-hoc selections
-  // invalidate a warmed session exactly like repo/branch changes do.
   const pendingConfigRef = useRef<{ target: string; model: string; branch: string } | null>(null);
   const [hasHydratedModelPreferences, setHasHydratedModelPreferences] = useState(false);
   const { enabledModels, enabledModelOptions } = useEnabledModels();
+  const targetSelectValue = getTargetSelectValue(sessionTarget);
+  const selectedRepository =
+    sessionTarget?.kind === "repo" ? parseRepoFullName(sessionTarget.repoFullName) : null;
+  const selectedRepoOwner = selectedRepository?.owner ?? "";
+  const selectedRepoName = selectedRepository?.name ?? "";
+  const { branches, loading: loadingBranches } = useBranches(selectedRepoOwner, selectedRepoName);
+
+  // Auto-select repo when repos load
+  useEffect(() => {
+    if (sessionTarget) return;
+
+    if (repos.length > 0) {
+      const lastSelectedRepo = localStorage.getItem(LAST_SELECTED_REPO_STORAGE_KEY);
+      const hasLastSelectedRepo = repos.some((repo) => repo.fullName === lastSelectedRepo);
+      const defaultRepo =
+        (hasLastSelectedRepo ? lastSelectedRepo : repos[0].fullName) ?? repos[0].fullName;
+      setSessionTarget({ kind: "repo", repoFullName: defaultRepo });
+      const repo = repos.find((r) => r.fullName === defaultRepo);
+      if (repo) setSelectedBranch(repo.defaultBranch);
+      return;
+    }
+
+    if (!loadingRepos) {
+      setSessionTarget({ kind: "none" });
+    }
+  }, [loadingRepos, repos, sessionTarget]);
+
+  useEffect(() => {
+    if (sessionTarget?.kind !== "repo") return;
+    localStorage.setItem(LAST_SELECTED_REPO_STORAGE_KEY, sessionTarget.repoFullName);
+  }, [sessionTarget]);
 
   useEffect(() => {
     if (enabledModels.length === 0 || hasHydratedModelPreferences) return;
@@ -100,14 +164,15 @@ export default function Home() {
   const createSessionForWarming = useCallback(async () => {
     if (pendingSessionId) return pendingSessionId;
     if (sessionCreationPromise.current) return sessionCreationPromise.current;
-    const targetRequestFields = buildRequestFields();
-    if (!targetRequestFields) return null;
+    if (!sessionTarget) return null;
 
     setIsCreatingSession(true);
+    const repository =
+      sessionTarget.kind === "repo" ? parseRepoFullName(sessionTarget.repoFullName) : null;
     const currentConfig = {
-      target: configKey,
+      target: getTargetSelectValue(sessionTarget),
       model: selectedModel,
-      branch: sessionTarget?.kind === "repo" ? selectedBranch : "",
+      branch: sessionTarget.kind === "repo" ? selectedBranch : "",
     };
     pendingConfigRef.current = currentConfig;
 
@@ -120,9 +185,11 @@ export default function Home() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            ...targetRequestFields,
+            repoOwner: repository?.owner ?? null,
+            repoName: repository?.name ?? null,
             model: selectedModel,
             reasoningEffort,
+            ...(repository ? { branch: selectedBranch || undefined } : {}),
           }),
           signal: abortController.signal,
         });
@@ -139,6 +206,7 @@ export default function Home() {
           }
           return null;
         }
+        setError(await readErrorMessage(res, "Failed to create session"));
         return null;
       } catch (error) {
         if (error instanceof Error && error.name === "AbortError") {
@@ -157,15 +225,7 @@ export default function Home() {
 
     sessionCreationPromise.current = promise;
     return promise;
-  }, [
-    sessionTarget,
-    selectedBranch,
-    configKey,
-    buildRequestFields,
-    selectedModel,
-    reasoningEffort,
-    pendingSessionId,
-  ]);
+  }, [sessionTarget, selectedModel, reasoningEffort, selectedBranch, pendingSessionId]);
 
   // Reset selections when model preferences change (only after hydration)
   useEffect(() => {
@@ -183,6 +243,20 @@ export default function Home() {
     }
   }, [hasHydratedModelPreferences, enabledModels, selectedModel, reasoningEffort]);
 
+  const handleSessionTargetChange = useCallback(
+    (value: string) => {
+      const nextTarget = parseTargetSelectValue(value);
+      setSessionTarget(nextTarget);
+      if (nextTarget.kind === "none") {
+        setSelectedBranch("");
+        return;
+      }
+      const repo = repos.find((r) => r.fullName === nextTarget.repoFullName);
+      if (repo) setSelectedBranch(repo.defaultBranch);
+    },
+    [repos]
+  );
+
   const handleModelChange = useCallback((model: string) => {
     setSelectedModel(model);
     setReasoningEffort(getDefaultReasoningEffort(model));
@@ -191,7 +265,7 @@ export default function Home() {
   const handlePromptChange = (value: string) => {
     const wasEmpty = prompt.length === 0;
     setPrompt(value);
-    if (wasEmpty && value.length > 0 && !pendingSessionId && !isCreatingSession && isLaunchable) {
+    if (wasEmpty && value.length > 0 && !pendingSessionId && !isCreatingSession && sessionTarget) {
       createSessionForWarming();
     }
   };
@@ -199,12 +273,8 @@ export default function Home() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!prompt.trim()) return;
-    if (!isLaunchable) {
-      setError(
-        sessionTarget?.kind === "repos"
-          ? "Select at least one repository"
-          : "Please select a repository or environment"
-      );
+    if (!sessionTarget) {
+      setError("Please select a repository");
       return;
     }
 
@@ -250,7 +320,15 @@ export default function Home() {
   return (
     <HomeContent
       isAuthenticated={!!session}
-      picker={picker}
+      repos={repos}
+      loadingRepos={loadingRepos}
+      sessionTarget={sessionTarget}
+      targetSelectValue={targetSelectValue}
+      setSessionTargetSelectValue={handleSessionTargetChange}
+      selectedBranch={selectedBranch}
+      setSelectedBranch={setSelectedBranch}
+      branches={branches}
+      loadingBranches={loadingBranches}
       selectedModel={selectedModel}
       setSelectedModel={handleModelChange}
       reasoningEffort={reasoningEffort}
@@ -268,7 +346,15 @@ export default function Home() {
 
 function HomeContent({
   isAuthenticated,
-  picker,
+  repos,
+  loadingRepos,
+  sessionTarget,
+  targetSelectValue,
+  setSessionTargetSelectValue,
+  selectedBranch,
+  setSelectedBranch,
+  branches,
+  loadingBranches,
   selectedModel,
   setSelectedModel,
   reasoningEffort,
@@ -282,7 +368,15 @@ function HomeContent({
   modelOptions,
 }: {
   isAuthenticated: boolean;
-  picker: SessionTargetSelection;
+  repos: Repo[];
+  loadingRepos: boolean;
+  sessionTarget: SessionTarget | null;
+  targetSelectValue: string;
+  setSessionTargetSelectValue: (value: string) => void;
+  selectedBranch: string;
+  setSelectedBranch: (value: string) => void;
+  branches: { name: string }[];
+  loadingBranches: boolean;
   selectedModel: string;
   setSelectedModel: (value: string) => void;
   reasoningEffort: string | undefined;
@@ -297,7 +391,6 @@ function HomeContent({
 }) {
   const { isOpen, toggle } = useSidebarContext();
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const { sessionTarget, selectedRepo, repos, loadingRepos, isLaunchable } = picker;
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.nativeEvent.isComposing) return;
@@ -307,6 +400,29 @@ function HomeContent({
       handleSubmit(e);
     }
   };
+
+  const selectedRepoObj =
+    sessionTarget?.kind === "repo"
+      ? repos.find((r) => r.fullName === sessionTarget.repoFullName)
+      : undefined;
+  const displayRepoName =
+    sessionTarget?.kind === "none"
+      ? NO_REPOSITORY_LABEL
+      : sessionTarget?.kind === "repo"
+        ? (selectedRepoObj?.name ?? sessionTarget.repoFullName)
+        : "Select repo";
+  const repositoryOptions = [
+    {
+      value: NO_REPOSITORY_OPTION_VALUE,
+      label: NO_REPOSITORY_LABEL,
+      description: "Start without cloning a repository",
+    },
+    ...repos.map((repo) => ({
+      value: repo.fullName,
+      label: repo.name,
+      description: `${repo.owner}${repo.private ? " \u2022 private" : ""}`,
+    })),
+  ];
 
   return (
     <div className="h-full flex flex-col">
@@ -366,7 +482,7 @@ function HomeContent({
                     )}
                     <button
                       type="submit"
-                      disabled={!prompt.trim() || creating || !isLaunchable}
+                      disabled={!prompt.trim() || creating || !sessionTarget}
                       className="p-2 text-secondary-foreground hover:text-foreground disabled:opacity-30 disabled:cursor-not-allowed transition"
                       title={`Send (${SHORTCUT_LABELS.SEND_PROMPT})`}
                       aria-label={`Send (${SHORTCUT_LABELS.SEND_PROMPT})`}
@@ -380,11 +496,58 @@ function HomeContent({
                   </div>
                 </div>
 
-                {/* Footer row with target and model selectors */}
+                {/* Footer row with repo and model selectors */}
                 <div className="flex flex-col gap-2 px-4 py-2 border-t border-border-muted sm:flex-row sm:items-center sm:justify-between sm:gap-0">
-                  {/* Left side - Target selector + Model selector */}
+                  {/* Left side - Repo selector + Model selector */}
                   <div className="flex flex-wrap items-center gap-2 sm:gap-4 min-w-0">
-                    <SessionTargetPicker {...picker.pickerProps} disabled={creating} />
+                    {/* Repo selector */}
+                    <Combobox
+                      value={targetSelectValue}
+                      onChange={(value) => setSessionTargetSelectValue(value)}
+                      items={repositoryOptions}
+                      searchable
+                      searchPlaceholder="Search repositories..."
+                      filterFn={(option, query) =>
+                        option.label.toLowerCase().includes(query) ||
+                        (option.description?.toLowerCase().includes(query) ?? false) ||
+                        String(option.value).toLowerCase().includes(query)
+                      }
+                      direction="up"
+                      dropdownWidth="w-72"
+                      disabled={creating || loadingRepos}
+                      triggerClassName="flex max-w-full items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground disabled:opacity-50 disabled:cursor-not-allowed transition"
+                    >
+                      <RepoIcon className="w-4 h-4" />
+                      <span className="truncate max-w-[12rem] sm:max-w-none">
+                        {loadingRepos ? "Loading..." : displayRepoName}
+                      </span>
+                      <ChevronDownIcon className="w-3 h-3" />
+                    </Combobox>
+
+                    {/* Branch selector */}
+                    {sessionTarget?.kind === "repo" && (
+                      <Combobox
+                        value={selectedBranch}
+                        onChange={(value) => setSelectedBranch(value)}
+                        items={branches.map((b) => ({
+                          value: b.name,
+                          label: b.name,
+                        }))}
+                        searchable
+                        searchPlaceholder="Search branches..."
+                        filterFn={(option, query) => option.label.toLowerCase().includes(query)}
+                        direction="up"
+                        dropdownWidth="w-56"
+                        disabled={creating || loadingBranches}
+                        triggerClassName="flex max-w-full items-center gap-1 text-sm text-muted-foreground hover:text-foreground disabled:opacity-50 disabled:cursor-not-allowed transition"
+                      >
+                        <BranchIcon className="w-3.5 h-3.5" />
+                        <span className="truncate max-w-[9rem] sm:max-w-none">
+                          {loadingBranches ? "Loading..." : selectedBranch || "branch"}
+                        </span>
+                        <ChevronDownIcon className="w-3 h-3" />
+                      </Combobox>
+                    )}
 
                     {/* Model selector */}
                     <Combobox
@@ -427,25 +590,7 @@ function HomeContent({
                 </div>
               </div>
 
-              {/* Secrets disclosure per session target (design §7.4) */}
-              {sessionTarget?.kind === "environment" && (
-                <p className="mt-3 text-xs text-muted-foreground text-center">
-                  Sessions from this environment use global secrets plus the environment&apos;s
-                  secrets.
-                </p>
-              )}
-              {sessionTarget?.kind === "repos" && (
-                <p className="mt-3 text-xs text-muted-foreground text-center">
-                  Ad-hoc sessions use global secrets plus the selected repositories&apos; secrets,
-                  and don&apos;t get prebuilt images —{" "}
-                  <Link href="/settings?tab=environments" className="text-accent hover:underline">
-                    save this set as an environment
-                  </Link>
-                  .
-                </p>
-              )}
-
-              {selectedRepo && (
+              {selectedRepoObj && (
                 <div className="mt-3 text-center">
                   <Link
                     href="/settings"
